@@ -540,7 +540,6 @@ body.inspecting #scene {opacity:0}
     </div>
   </aside>
 </div>
-<audio id="winterLoop" preload="none" loop hidden><source src="./media/winter-loop.m4a?v=928a2003d2" type="audio/mp4"><source src="./media/winter-loop.mp3?v=afb0244f25" type="audio/mpeg"></audio>
 <canvas id="frozen"></canvas>
 <dialog id="panel" aria-labelledby="panelTitle">
   <button id="closePanel" aria-label="关闭">×</button>
@@ -9090,6 +9089,8 @@ function drawSleigh(ctx, W, H, t, route=null) {
   const btnMusic = document.getElementById('btnMusic');
 
 
+  // J. Pierpont, Jingle Bells, refrain from Songs of Service (1918), no. 139.
+  // https://hymnary.org/hymn/SoS1918/139
   const MELODY = [
     [64,1],[64,1],[64,1],[0,1],[64,1],[64,1],[64,1],[0,1],
     [64,1],[67,1],[60,1],[62,1],[64,2.4],[0,0.6],
@@ -9113,59 +9114,65 @@ function drawSleigh(ctx, W, H, t, route=null) {
     g.gain.exponentialRampToValueAtTime(0.0001, at + dur * 2.0);
     o1.start(at); o2.start(at); o1.stop(at + dur * 2.1); o2.stop(at + dur * 2.1);
   }
-  const winterLoop = document.getElementById('winterLoop');
   const musicStatus = document.getElementById('musicStatus');
+  const beat = .38;
   let musicMutedByVisitor = false;
-  let musicLoadFailed = false;
-  let playRequest = 0;
-
-  function warmSongAfterPaint() {
-    if (location.protocol === 'file:' || navigator.connection?.saveData) return;
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (!document.hidden && !musicOn && !musicMutedByVisitor) winterLoop.preload = 'metadata';
-    }));
-  }
+  let musicTimer;
+  let nextNote = 0;
+  let nextNoteAt = 0;
+  let playbackRequest = 0;
 
   function showMusicStatus(message = '') {
     musicStatus.textContent = message;
     musicStatus.hidden = !message;
   }
 
-  function resumeBells() {
-    const Context = window.AudioContext || window.webkitAudioContext;
-    if (!Context) return;
+  function scheduleMusicBox() {
+    if (audioCtx.state !== 'running') return;
+    const now = audioCtx.currentTime;
+    nextNoteAt = Math.max(nextNoteAt, now + .02);
+    while (nextNoteAt < now + .42) {
+      const [note, beats] = MELODY[nextNote];
+      const duration = beats * beat;
+      if (note > 0) {
+        bell(midiToFreq(note), nextNoteAt, duration * .94, .128);
+        bell(midiToFreq(note - 12), nextNoteAt, duration * .96, .047);
+      }
+      nextNote = (nextNote + 1) % MELODY.length;
+      nextNoteAt += duration;
+    }
+  }
+
+  async function playMusicBox(explicit = false) {
+    const request = ++playbackRequest;
     try {
       if (!audioCtx) {
-        audioCtx = new Context();
+        const AudioEngine = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AudioEngine();
         master = audioCtx.createGain();
+        master.gain.value = .42;
         master.connect(audioCtx.destination);
+        nextNoteAt = audioCtx.currentTime + .1;
       }
-      audioCtx.resume().catch(() => {});
-    } catch { /* The music can play even if Web Audio is unavailable. */ }
-  }
-
-  function pauseSong() {
-    ++playRequest;
-    winterLoop.pause();
-    audioCtx?.suspend().catch(() => {});
-    showMusicStatus();
-  }
-
-  function playSong(explicit = false) {
-    const request = ++playRequest;
-    if (musicLoadFailed) {
-      musicLoadFailed = false;
-      winterLoop.load();
+      // Request playback directly from the gesture handler for mobile browsers.
+      await audioCtx.resume();
+    } catch {
+      if (request === playbackRequest) {
+        setPlaying(false);
+        if (explicit) showMusicStatus('暂时无法播放，点音符重试');
+      }
+      return;
     }
-    showMusicStatus(winterLoop.readyState < HTMLMediaElement.HAVE_FUTURE_DATA ? '音乐加载中…' : '');
-    // Keep playback in the input handler even while the media is buffering.
-    winterLoop.play().catch(error => {
-      if (request !== playRequest || !musicOn) return;
-      setPlaying(false);
-      if (error.name !== 'NotAllowedError') showMusicStatus('音乐加载失败，点音符重试');
-      else if (explicit) showMusicStatus('浏览器限制播放');
-    });
-    resumeBells();
+    if (request !== playbackRequest || document.hidden) return;
+    clearInterval(musicTimer);
+    scheduleMusicBox();
+    musicTimer = setInterval(scheduleMusicBox, 140);
+  }
+
+  function pauseMusicBox() {
+    ++playbackRequest;
+    clearInterval(musicTimer);
+    audioCtx?.suspend().catch(() => {});
   }
 
   function setPlaying(on, explicit = false) {
@@ -9173,37 +9180,27 @@ function drawSleigh(ctx, W, H, t, route=null) {
     btnMusic.setAttribute('aria-pressed', String(on));
     btnMusic.title = on ? '暂停音乐' : '播放音乐';
     btnMusic.setAttribute('aria-label', btnMusic.title);
-    if (on) playSong(explicit);
-    else pauseSong();
+    showMusicStatus();
+    if (on) playMusicBox(explicit);
+    else pauseMusicBox();
   }
 
   function playGiftMusic() {
     if (musicMutedByVisitor) return;
     if (!musicOn) setPlaying(true);
-    else if (winterLoop.paused) playSong();
+    else if (audioCtx?.state !== 'running') playMusicBox();
   }
 
-  winterLoop.addEventListener('waiting', () => {
-    if (musicOn && !document.hidden) showMusicStatus('音乐加载中…');
-  });
-  winterLoop.addEventListener('error', event => {
-    if (event.target !== winterLoop && event.target !== winterLoop.lastElementChild) return;
-    musicLoadFailed = true;
-    if (musicOn) {
-      setPlaying(false);
-      showMusicStatus('音乐加载失败，点音符重试');
-    }
-  }, true);
-  winterLoop.addEventListener('playing', () => showMusicStatus());
   btnMusic.addEventListener('click', () => {
     musicMutedByVisitor = musicOn;
     setPlaying(!musicOn, true);
   });
   document.addEventListener('visibilitychange', () => {
     if (!musicOn) return;
-    if (document.hidden) pauseSong();
-    else playSong();
+    if (document.hidden) pauseMusicBox();
+    else playMusicBox();
   });
+
   function resize() {
     DPR = Math.min(window.devicePixelRatio || 1, 2);
     W = Math.max(1, window.innerWidth);
@@ -9377,8 +9374,7 @@ function drawSleigh(ctx, W, H, t, route=null) {
   let motif=0;
   function chime(notes, gap=.115, amp=.12){
     if(!musicOn||!audioCtx||!master)return;
-    // Shift the existing bell motifs down a semitone to sit in the song's key.
-    notes.forEach((n,i) => bell(midiToFreq(n - 1), audioCtx.currentTime + i * gap, .56, amp * .32));
+    notes.forEach((n,i) => bell(midiToFreq(n), audioCtx.currentTime + i * gap, .56, amp * .32));
   }
   function openPanel(kind,html) {
     endHold();
@@ -10037,7 +10033,6 @@ function drawSleigh(ctx, W, H, t, route=null) {
   }
 
   boot();
-  warmSongAfterPaint();
 })();
 </script>
 
